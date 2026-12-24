@@ -1,8 +1,8 @@
 //! Pure-Rust zero-dependency Averaged Perceptron English POS tagger & Misaki heteronym resolver.
 //!
-//! Bit-exact mirror of `pokka/frontend/pos_tagger.py` reading the same compact
-//! `PPOS` v1 binary asset (`en_pos.bin.gz`). Compiles cleanly to native CPU and
-//! `wasm32-unknown-unknown` with exact `i32` integer scoring over `i8` weights.
+//! Pure-Rust mirror of the reference tagger reading the same compact
+//! `PPOS` v1 binary asset (`en_pos.bin.gz`) with exact `i32` integer scoring
+//! over `i8` weights.
 
 use flate2::read::GzDecoder;
 use std::collections::HashMap;

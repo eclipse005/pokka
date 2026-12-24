@@ -37,9 +37,8 @@ pub fn resolve_voice<'a>(
     Err(format!("Voice preset '{voice_or_lang}' not found"))
 }
 
-/// Lightweight wall-clock timer (no-op on `wasm32` where `std::time::Instant` panics).
+/// Lightweight wall-clock timer.
 pub(crate) struct Timer {
-    #[cfg(not(target_arch = "wasm32"))]
     start: std::time::Instant,
 }
 
@@ -47,21 +46,13 @@ impl Timer {
     #[inline]
     pub fn new() -> Self {
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
             start: std::time::Instant::now(),
         }
     }
 
     #[inline]
     pub fn ms(&self) -> f64 {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.start.elapsed().as_secs_f64() * 1000.0
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            0.0
-        }
+        self.start.elapsed().as_secs_f64() * 1000.0
     }
 }
 
@@ -265,7 +256,6 @@ impl PokkaModel {
     }
 
     /// Load a Pokka v5 model from in-memory bytes (`config.json` + `model.safetensors`).
-    /// Works identically on native CPU and in browser WASM!
     pub fn from_bytes(
         config_json: &str,
         weights_bytes: &[u8],
@@ -284,16 +274,8 @@ impl PokkaModel {
             .map_err(|e| format!("Failed to read config.json: {e}"))?;
         let config: BundleConfig =
             serde_json::from_str(&cfg_str).map_err(|e| format!("Invalid config.json: {e}"))?;
-        #[cfg(not(target_arch = "wasm32"))]
         let mut model = {
             let st = SafeTensors::open(dir.join("model.safetensors"))?;
-            Self::from_safetensors(config, &st, quantize_flow_to_q8)?
-        };
-        #[cfg(target_arch = "wasm32")]
-        let mut model = {
-            let weights_bytes = std::fs::read(dir.join("model.safetensors"))
-                .map_err(|e| format!("Failed to read model.safetensors: {e}"))?;
-            let st = SafeTensors::parse(&weights_bytes)?;
             Self::from_safetensors(config, &st, quantize_flow_to_q8)?
         };
 

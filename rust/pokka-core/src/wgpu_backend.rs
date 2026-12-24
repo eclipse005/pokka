@@ -902,9 +902,6 @@ impl WgpuEngine {
         let simd32 = adapter.limits().min_subgroup_size >= 32
             || (info.backend == wgpu::Backend::Metal && info.name.starts_with("Apple M"));
 
-        #[cfg(target_arch = "wasm32")]
-        let required_limits = wgpu::Limits::default();
-        #[cfg(not(target_arch = "wasm32"))]
         let required_limits = adapter.limits();
 
         let (device, queue) = adapter
@@ -1754,7 +1751,6 @@ async fn read_floats(
             w.wake();
         }
     });
-    #[cfg(not(target_arch = "wasm32"))]
     _device.poll(wgpu::Maintain::Wait);
 
     MapFuture(state)
@@ -1857,7 +1853,6 @@ impl WgpuEngine {
         let t_start = Timer::new();
         self.prefill(model, token_ids, voice_latents, voice_frames)?;
         let p_c = 1 + voice_frames + token_ids.len();
-        #[cfg(not(target_arch = "wasm32"))]
         self.device.poll(wgpu::Maintain::Wait);
         let prefill_ms = t_start.ms();
 

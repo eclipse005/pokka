@@ -1,14 +1,10 @@
 use half::{bf16, f16};
 use serde::Deserialize;
 use std::borrow::Cow;
-#[cfg(not(target_arch = "wasm32"))]
 use std::cell::RefCell;
 use std::collections::HashMap;
-#[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
-#[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Seek, SeekFrom};
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +48,6 @@ struct RawTensorInfo {
 
 enum Source<'a> {
     Bytes(&'a [u8]),
-    #[cfg(not(target_arch = "wasm32"))]
     File {
         file: RefCell<File>,
         data_start: u64,
@@ -122,7 +117,6 @@ impl<'a> SafeTensors<'a> {
 
     /// Open a safetensors file and parse only its header; tensor payloads are read on demand
     /// one tensor at a time without buffering the entire file in RAM.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: impl AsRef<Path>) -> Result<SafeTensors<'static>, String> {
         let mut file = File::open(path.as_ref())
             .map_err(|e| format!("Failed to open {}: {e}", path.as_ref().display()))?;
@@ -176,7 +170,6 @@ impl<'a> SafeTensors<'a> {
         let info = self.info(name)?;
         match &self.source {
             Source::Bytes(data) => Ok((info, Cow::Borrowed(&data[info.start..info.end]))),
-            #[cfg(not(target_arch = "wasm32"))]
             Source::File { file, data_start } => {
                 let len = info.end - info.start;
                 let mut buf = vec![0u8; len];
@@ -193,7 +186,6 @@ impl<'a> SafeTensors<'a> {
     /// Read a native-endian primitive tensor (`f32`, `u16`, `u32`) directly into its
     /// destination `Vec<T>` without allocating an intermediate `Vec<u8>` or byte-swapping.
     #[cfg(target_endian = "little")]
-    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
     fn read_le_vec<T: Copy + Default>(&self, info: &TensorInfo, name: &str) -> Result<Vec<T>, String> {
         let elem = std::mem::size_of::<T>();
         let byte_len = info.end - info.start;
@@ -205,7 +197,6 @@ impl<'a> SafeTensors<'a> {
         let dst = unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), used_bytes) };
         match &self.source {
             Source::Bytes(data) => dst.copy_from_slice(&data[info.start..info.start + used_bytes]),
-            #[cfg(not(target_arch = "wasm32"))]
             Source::File { file, data_start } => {
                 let mut f = file.borrow_mut();
                 f.seek(SeekFrom::Start(data_start + info.start as u64))

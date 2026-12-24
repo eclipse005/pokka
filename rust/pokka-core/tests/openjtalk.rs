@@ -94,7 +94,8 @@ fn openjtalk_golden_sentence_against_naist_and_fixture() {
         return;
     };
 
-    let fixture_path = repo_root().join("tests/fixtures/frontend_v5.json");
+    let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/frontend_v5.json");
     let raw = std::fs::read_to_string(&fixture_path).unwrap();
     let rows: serde_json::Value = serde_json::from_str(&raw).unwrap();
     let row = rows
@@ -117,7 +118,7 @@ fn openjtalk_golden_sentence_against_naist_and_fixture() {
     let our_ids = fe.encode("ja", text, None);
 
     // Expected pure-Rust OpenJTalk output on NAIST-jdic verified 1:1 against vanilla C OpenJTalk
-    // (`pyopenjtalk` 0.4.1 OpenJTalk engine on weights/japanese).
+    // (OpenJTalk engine over `weights/japanese`).
     let expected_naist_ids: Vec<u32> = vec![
         11978, 11807, 11899, 11826, 11851, 11900, 11873, 11884, 11899, 11878, 11816, 11847, 11900,
         11855, 11816, 11879, 11899, 11817, 11900, 11828, 11899, 11831, 11816, 11847, 11900, 11882,

@@ -19,8 +19,7 @@ pub struct VoiceLatents {
 
 /// Resolve a voice ID / language / variety alias against available preset IDs.
 ///
-/// Matches `pokka/inference/voices.py`: case-insensitive preset ID lookup, then
-/// variety/language defaults from `voices.json`.
+/// Case-insensitive preset ID lookup, then variety/language defaults from `voices.json`.
 pub fn resolve_voice_id(
     voice: &str,
     variety: Option<&str>,

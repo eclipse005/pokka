@@ -12,7 +12,7 @@
 //!   compiled out via `#if 1` in OpenJTalk 1.11).
 //! - Moras and pitch markers emitted as `<ja:...>` tokens (`<ja:X>` katakana moras including
 //!   digraphs split into kana characters, `<ja:↓>` at accent nucleus when not phrase-final,
-//!   `<ja:/>` at accent phrase end), matching `pokka/frontend/cjk.py` `fullcontext_tokens`.
+//!   `<ja:/>` at accent phrase end), matching the canonical `fullcontext_tokens` format.
 //!
 //! Note on `left-id.def` / `right-id.def` / `pos-id.def` / `rewrite.def`:
 //! These text files are inputs to MeCab's dictionary compiler. At runtime, left/right context IDs

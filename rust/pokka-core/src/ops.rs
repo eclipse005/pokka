@@ -28,7 +28,6 @@ extern "C" {
 }
 
 /// Compute `out[:, r0..r0+nb] = x[t, in_dim] @ w[nb, in_dim]^T` into a column stripe of `out[t, out_dim]`.
-#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 #[allow(clippy::too_many_arguments)]
 unsafe fn sgemm_nt_stripe(
@@ -100,7 +99,7 @@ pub fn sgemm_nt(m: usize, n: usize, k: usize, alpha: f32, a: &[f32], b: &[f32], 
         }
         return;
     }
-    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    #[cfg(not(target_os = "macos"))]
     {
         use ndarray::{ArrayView2, ArrayViewMut2};
         let av = ArrayView2::from_shape((m, k), a).unwrap();
@@ -147,7 +146,7 @@ pub fn sgemm_nn(m: usize, n: usize, k: usize, a: &[f32], b: &[f32], c: &mut [f32
         }
         return;
     }
-    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    #[cfg(not(target_os = "macos"))]
     {
         use ndarray::{ArrayView2, ArrayViewMut2};
         let av = ArrayView2::from_shape((m, k), a).unwrap();
@@ -633,7 +632,6 @@ impl QLinear {
         if self.try_matmul_q8_i8(x, t, row_start, out_dim, bias, out) {
             return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if t >= 8 && self.try_matmul_sgemm_tiled(x, t, row_start, out_dim, bias, out) {
             return;
         }
@@ -818,7 +816,6 @@ impl QLinear {
 
     /// Native CPU SGEMM path (`t >= 8`): Accelerate AMX/SME on macOS, `matrixmultiply` on Linux/Windows.
     /// Tiles 64 output rows per L2-hot thread-local buffer directly into disjoint column stripes of `out`.
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     fn try_matmul_sgemm_tiled(
         &self,
@@ -960,7 +957,7 @@ impl QLinear {
     }
 
     /// Dequantize 4 quantized weight rows at a time and accumulate directly into `out[t, out_dim]`
-    /// via `dot4_f32` (covers small-T native fallbacks and WASM batched matmul with zero transpose).
+    /// via `dot4_f32` (covers small-T native fallbacks with zero transpose).
     #[allow(clippy::too_many_arguments)]
     fn try_matmul_q_dequant_dot4(
         &self,
@@ -1128,7 +1125,7 @@ impl QLinear {
 }
 
 // ============================================================================
-// Architecture-dispatched dot products (ARM64 NEON, x86_64 AVX2, WASM SIMD128, scalar)
+// Architecture-dispatched dot products (ARM64 NEON, x86_64 AVX2, scalar)
 // ============================================================================
 
 #[inline]
@@ -1137,10 +1134,6 @@ pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         return unsafe { simd_arm::dot_f32_neon(a, b) };
-    }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    {
-        return dot_f32_wasm(a, b);
     }
     #[cfg(target_arch = "x86_64")]
     if simd_x86::has_avx2_fma() {
@@ -1172,45 +1165,6 @@ fn dot_f32_scalar(a: &[f32], b: &[f32]) -> f32 {
     s
 }
 
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline(always)]
-fn hsum_f32x4(v: std::arch::wasm32::v128) -> f32 {
-    use std::arch::wasm32::*;
-    f32x4_extract_lane::<0>(v)
-        + f32x4_extract_lane::<1>(v)
-        + f32x4_extract_lane::<2>(v)
-        + f32x4_extract_lane::<3>(v)
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline]
-fn dot_f32_wasm(a: &[f32], b: &[f32]) -> f32 {
-    use std::arch::wasm32::*;
-    let n = a.len();
-    let pa = a.as_ptr();
-    let pb = b.as_ptr();
-    let mut acc0 = f32x4_splat(0.0);
-    let mut acc1 = f32x4_splat(0.0);
-    let mut i = 0;
-    unsafe {
-        while i + 8 <= n {
-            let va0 = v128_load(pa.add(i) as *const v128);
-            let vb0 = v128_load(pb.add(i) as *const v128);
-            let va1 = v128_load(pa.add(i + 4) as *const v128);
-            let vb1 = v128_load(pb.add(i + 4) as *const v128);
-            acc0 = f32x4_add(acc0, f32x4_mul(va0, vb0));
-            acc1 = f32x4_add(acc1, f32x4_mul(va1, vb1));
-            i += 8;
-        }
-        let mut sum = hsum_f32x4(f32x4_add(acc0, acc1));
-        while i < n {
-            sum += *pa.add(i) * *pb.add(i);
-            i += 1;
-        }
-        sum
-    }
-}
-
 #[inline]
 fn dot_q4_row(
     x: &[f32],
@@ -1223,10 +1177,6 @@ fn dot_q4_row(
     #[cfg(target_arch = "aarch64")]
     if group_size == 64 {
         return unsafe { simd_arm::dot_q4_64_neon(x, x_gsums, packed, scales, qbiases) };
-    }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if group_size == 64 {
-        return dot_q4_64_wasm(x, x_gsums, packed, scales, qbiases);
     }
     #[cfg(target_arch = "x86_64")]
     if group_size == 64 && simd_x86::has_avx2_fma() {
@@ -1263,67 +1213,6 @@ fn dot_q4_scalar(
     total
 }
 
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline]
-fn dot_q4_64_wasm(
-    x: &[f32],
-    x_gsums: &[f32],
-    packed: &[u8],
-    scales: &[f32],
-    qbiases: &[f32],
-) -> f32 {
-    use std::arch::wasm32::*;
-    let ng = scales.len();
-    let px = x.as_ptr();
-    let pp = packed.as_ptr();
-    let mask_lo = u8x16_splat(0x0F);
-    let mut total = 0.0f32;
-    unsafe {
-        for g in 0..ng {
-            let mut acc0 = f32x4_splat(0.0);
-            let mut acc1 = f32x4_splat(0.0);
-            let gpx = px.add(g * 64);
-            let gpp = pp.add(g * 32);
-            for c in 0..2 {
-                let bytes = v128_load(gpp.add(c * 16) as *const v128);
-                let lo = v128_and(bytes, mask_lo);
-                let hi = u8x16_shr(bytes, 4);
-                let q_0_15 =
-                    u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(lo, hi);
-                let q_16_31 =
-                    u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
-                        lo, hi,
-                    );
-                let xbase = gpx.add(c * 32);
-                let u16_a = u16x8_extend_low_u8x16(q_0_15);
-                let u16_b = u16x8_extend_high_u8x16(q_0_15);
-                let f0 = f32x4_convert_u32x4(u32x4_extend_low_u16x8(u16_a));
-                let f1 = f32x4_convert_u32x4(u32x4_extend_high_u16x8(u16_a));
-                let f2 = f32x4_convert_u32x4(u32x4_extend_low_u16x8(u16_b));
-                let f3 = f32x4_convert_u32x4(u32x4_extend_high_u16x8(u16_b));
-                acc0 = f32x4_add(acc0, f32x4_mul(f0, v128_load(xbase as *const v128)));
-                acc1 = f32x4_add(acc1, f32x4_mul(f1, v128_load(xbase.add(4) as *const v128)));
-                acc0 = f32x4_add(acc0, f32x4_mul(f2, v128_load(xbase.add(8) as *const v128)));
-                acc1 = f32x4_add(acc1, f32x4_mul(f3, v128_load(xbase.add(12) as *const v128)));
-
-                let u16_c = u16x8_extend_low_u8x16(q_16_31);
-                let u16_d = u16x8_extend_high_u8x16(q_16_31);
-                let f4 = f32x4_convert_u32x4(u32x4_extend_low_u16x8(u16_c));
-                let f5 = f32x4_convert_u32x4(u32x4_extend_high_u16x8(u16_c));
-                let f6 = f32x4_convert_u32x4(u32x4_extend_low_u16x8(u16_d));
-                let f7 = f32x4_convert_u32x4(u32x4_extend_high_u16x8(u16_d));
-                acc0 = f32x4_add(acc0, f32x4_mul(f4, v128_load(xbase.add(16) as *const v128)));
-                acc1 = f32x4_add(acc1, f32x4_mul(f5, v128_load(xbase.add(20) as *const v128)));
-                acc0 = f32x4_add(acc0, f32x4_mul(f6, v128_load(xbase.add(24) as *const v128)));
-                acc1 = f32x4_add(acc1, f32x4_mul(f7, v128_load(xbase.add(28) as *const v128)));
-            }
-            let gdot = hsum_f32x4(f32x4_add(acc0, acc1));
-            total += *scales.get_unchecked(g) * gdot
-                + *qbiases.get_unchecked(g) * *x_gsums.get_unchecked(g);
-        }
-    }
-    total
-}
 
 #[inline]
 fn dot_q8_row(
@@ -1337,10 +1226,6 @@ fn dot_q8_row(
     #[cfg(target_arch = "aarch64")]
     if group_size == 64 {
         return unsafe { simd_arm::dot_q8_64_neon(x, x_gsums, packed, scales, qbiases) };
-    }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if group_size == 64 {
-        return dot_q8_64_wasm(x, x_gsums, packed, scales, qbiases);
     }
     #[cfg(target_arch = "x86_64")]
     if group_size == 64 && simd_x86::has_avx2_fma() {
@@ -1369,68 +1254,6 @@ fn dot_q8_scalar(
             s += (pp[k] as f32) * xp[k];
         }
         total += scales[g] * s + qbiases[g] * x_gsums[g];
-    }
-    total
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline]
-fn dot_q8_64_wasm(
-    x: &[f32],
-    x_gsums: &[f32],
-    packed: &[u8],
-    scales: &[f32],
-    qbiases: &[f32],
-) -> f32 {
-    use std::arch::wasm32::*;
-    let ng = scales.len();
-    let px = x.as_ptr();
-    let pp = packed.as_ptr();
-    let mut total = 0.0f32;
-    unsafe {
-        for g in 0..ng {
-            let mut acc0 = f32x4_splat(0.0);
-            let mut acc1 = f32x4_splat(0.0);
-            let gpx = px.add(g * 64);
-            let gpp = pp.add(g * 64);
-            for c in 0..4 {
-                let b = v128_load(gpp.add(c * 16) as *const v128);
-                let u16_lo = u16x8_extend_low_u8x16(b);
-                let u16_hi = u16x8_extend_high_u8x16(b);
-                let xb = gpx.add(c * 16);
-                acc0 = f32x4_add(
-                    acc0,
-                    f32x4_mul(
-                        f32x4_convert_u32x4(u32x4_extend_low_u16x8(u16_lo)),
-                        v128_load(xb as *const v128),
-                    ),
-                );
-                acc1 = f32x4_add(
-                    acc1,
-                    f32x4_mul(
-                        f32x4_convert_u32x4(u32x4_extend_high_u16x8(u16_lo)),
-                        v128_load(xb.add(4) as *const v128),
-                    ),
-                );
-                acc0 = f32x4_add(
-                    acc0,
-                    f32x4_mul(
-                        f32x4_convert_u32x4(u32x4_extend_low_u16x8(u16_hi)),
-                        v128_load(xb.add(8) as *const v128),
-                    ),
-                );
-                acc1 = f32x4_add(
-                    acc1,
-                    f32x4_mul(
-                        f32x4_convert_u32x4(u32x4_extend_high_u16x8(u16_hi)),
-                        v128_load(xb.add(12) as *const v128),
-                    ),
-                );
-            }
-            let gdot = hsum_f32x4(f32x4_add(acc0, acc1));
-            total += *scales.get_unchecked(g) * gdot
-                + *qbiases.get_unchecked(g) * *x_gsums.get_unchecked(g);
-        }
     }
     total
 }
@@ -1477,7 +1300,6 @@ fn compute_group_sums(x: &[f32], gs: usize, out: &mut [f32]) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn add_bias_rows(out: &mut [f32], t: usize, out_dim: usize, r0: usize, nb: usize, bias: &[f32]) {
     #[cfg(target_arch = "aarch64")]

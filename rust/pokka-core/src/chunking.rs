@@ -1,4 +1,4 @@
-//! Sentence and clause boundaries shared by native, Python and WASM inference.
+//! Sentence and clause boundaries shared by all inference paths.
 use regex::Regex;
 use std::sync::OnceLock;
 

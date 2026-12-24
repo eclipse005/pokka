@@ -1,6 +1,6 @@
 //! Pure-Rust Pokka v5 frontend: ByteLevel BPE tokenizer, rule-based normalizer,
 //! Misaki EN / FR IPA / RU stress / KO Jamo phonetic routing, and sentence chunking.
-//! Compiles cleanly to native CPU and `wasm32-unknown-unknown` with zero Python/C deps.
+//! Pure-Rust with zero Python/C deps.
 
 use flate2::read::GzDecoder;
 use serde::de::{Deserializer, MapAccess, Visitor};
@@ -756,16 +756,8 @@ impl PokkaFrontend {
     }
 
     fn load_asset<T>(&self, filename: &str, parse: fn(&[u8]) -> Result<T, String>) -> Option<T> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let bytes = std::fs::read(self.assets_dir.as_ref()?.join(filename)).ok()?;
-            parse(&bytes).ok()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (filename, parse);
-            None
-        }
+        let bytes = std::fs::read(self.assets_dir.as_ref()?.join(filename)).ok()?;
+        parse(&bytes).ok()
     }
 
     fn en_us(&self) -> Option<&EnDict> {
@@ -1242,7 +1234,7 @@ impl PokkaFrontend {
         ids
     }
 
-    /// Normalize text using the complete Pokka v5 normalizer (1:1 with Python `normalize_text`).
+    /// Normalize text using the complete Pokka v5 normalizer.
     pub fn normalize(&self, language: &str, text: &str, variety: Option<&str>) -> String {
         let lang = if language == "auto" {
             detect_language(text)

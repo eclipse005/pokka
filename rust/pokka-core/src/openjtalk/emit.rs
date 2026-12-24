@@ -1,5 +1,5 @@
-//! Pure-Rust mora-to-`<ja:...>` emission matching `jpcommon` label phoneme generation and
-//! `pokka/frontend/cjk.py` `fullcontext_tokens` (long vowels -> repeated vowel moras, `ッ`/`ン`,
+//! Pure-Rust mora-to-`<ja:...>` emission matching `jpcommon` label phoneme generation and the
+//! canonical `fullcontext_tokens` format (long vowels -> repeated vowel moras, `ッ`/`ン`,
 //! `<ja:↓>` at accent nucleus when not phrase-final, `<ja:/>` at accent phrase end).
 
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ use super::tables::{JPCOMMON_MORA_LIST, JPCOMMON_UNVOICE_LIST};
 fn mora_map() -> &'static HashMap<String, String> {
     static MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
     MAP.get_or_init(|| {
-        // Exact port of pokka/frontend/cjk.py _MORA construction.
+        // Canonical mora table construction.
         let rows: [(&str, [&str; 5]); 23] = [
             ("", ["ア", "イ", "ウ", "エ", "オ"]),
             ("k", ["カ", "キ", "ク", "ケ", "コ"]),

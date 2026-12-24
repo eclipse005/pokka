@@ -429,7 +429,6 @@ impl MimiEncoder {
 
     /// Load Mimi encoder weights directly from a safetensors file without reading
     /// the rest of the bundle into RAM.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_file(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
         let st = SafeTensors::open(path)?;
         Self::from_safetensors(&st)

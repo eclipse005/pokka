@@ -1,6 +1,6 @@
 # Pokka 1.0 Benchmarks
 
-Unless a section says otherwise, benchmarks were measured locally on an **Apple M4 Pro (16-core GPU, 48 GB unified RAM)** using the unified pure-Rust runtime (`pokka._native`) with per-sentence chunking and zero-latency chunk-edge silence trimming enabled.
+Unless a section says otherwise, benchmarks were measured locally on an **Apple M4 Pro (16-core GPU, 48 GB unified RAM)** using the unified pure-Rust runtime (`pokka-cli` / `pokka-core`) with per-sentence chunking and zero-latency chunk-edge silence trimming enabled.
 
 - **Inference Settings:** Q8 transformer (`group_size=64`), pre-fused `Q8_64` `flow_net` (with FP32 activations/modulation/accumulation — `-63 MB` on disk vs FP32 with parity in 50-sentence A/B: `4.303` vs `4.314` UTMOS22, `29/50` clip wins), Q8 **Pokka Vocos** (`0.21 ms/f` on Metal `c=4`, `lookahead=2`), FP16 encoder-only Mimi (`7.6 ms` on Metal), `mimi_chunk_frames=4`, `temp=0.25`.
 - **Scoring Stack:** `mlx-community/whisper-large-v3-turbo` for space-delimited & general multilingual WER/CER, official Seed-TTS-Eval **`funasr/paraformer-zh`** for Mandarin (`zh`) CER, **`FunAudioLLM/SenseVoiceSmall`** (`language="yue"`) for Cantonese (`yue`) CER & Jyutping PER, **UTMOS22 strong** (`tarepan/SpeechMOS:v1.2.0`), **Praat HNR** (`dB`) & **Pitch Curvature** (`cents`), and **`microsoft/wavlm-base-plus-sv`** cosine similarity for zero-shot speaker preservation.
@@ -98,7 +98,7 @@ Macro averages over the languages each group shares:
 | **Pokka Mini Web (`pokka-mini-web`, WebGPU `c=4`)** | 142.5 MB | 726 MiB | 69.8 ms / **12.4× RT** | 83.2 ms / **15.5× RT** | 37.8 ms / **19.8× RT** | **64.5 ms** / **17.6× RT** |
 | **Pokka (`pokka-q8`, Metal `c=4`)** | 497.2 MB | 1,923 MiB | **29.1 ms** / **23.8× RT** | **53.8 ms** / **25.6× RT** | **37.0 ms** / **25.0× RT** | **35.5 ms** / **24.6× RT** |
 | **Pokka (`pokka-q8`, Rust CPU `c=4`)** | 497.2 MB | 1,571 MiB | 89.0 ms / **8.9× RT** | 192.2 ms / **10.1× RT** | 114.7 ms / **10.0× RT** | **122.8 ms** / **9.7× RT** |
-| *Optional Pokka Q4 (`export_bundle --mode q4`, Metal)* | *312.4 MB* | *~1,500 MiB* | — | — | — | *34.3 ms / 31.2× RT* |
+| *Optional Pokka Q4 (Metal)* | *312.4 MB* | *~1,500 MiB* | — | — | — | *34.3 ms / 31.2× RT* |
 | **Kokoro-82M (MLX BF16)** | 355.3 MB\* | — | 115.6 ms / 30.6× RT | 388.9 ms / 32.9× RT | 532.8 ms / 33.8× RT | 222.9 ms / 32.5× RT |
 
 *\*`mlx-community/Kokoro-82M-bf16` on disk is `327.1 MB` weights (`kokoro-v1_0.safetensors`) + `28.2 MB` for 54 voices (`355.3 MB`), excluding external text frontends (`~84 MB` EN `misaki`/`spacy`/`en_core_web_sm`/`espeakng_loader`; `~436 MB` for all 8 languages adding `unidic_lite` `260.5 MB`, `pypinyin_dict` `44.9 MB`, `jieba` `39.5 MB` → `~791 MB` total assets) and MLX (`256 MB`) / PyTorch (`576 MB`). Pokka bundles are fully self-contained (weights, Vocos, Mimi encoder, POS tagger, dictionaries, and studio voices) with a `7.8 MB` native Rust runtime.*

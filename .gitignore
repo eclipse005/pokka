@@ -1,15 +1,9 @@
 .DS_Store
-.venv/
-.venv-*/
-.pytest_cache/
-.ruff_cache/
-__pycache__/
-*.py[cod]
 .env
 .env.*
 !.env.example
 
-# Local weights, datasets, training runs, and sub-repos (root-anchored)
+# Local weights, datasets, and model files (root-anchored)
 /external/
 /vendor/
 /data/
@@ -27,19 +21,6 @@ __pycache__/
 /rc/
 /configs/
 /scripts/
-/requirements-mac.lock.txt
-/uv.lock
 
-# Python packaging artifacts
-*.egg-info/
-/build/
-/dist/
-
-# Rust & WASM build outputs
+# Rust build outputs
 /rust/target/
-/rust/pokka-wasm/web/pkg/
-/rust/pokka-wasm/web/bundle
-/rust/pokka-wasm/pkg-node/
-
-/pokka/_native*.so
-/pokka/_native*.pyd
