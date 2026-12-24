@@ -889,9 +889,10 @@ impl WgpuEngine {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: None,
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
-            .ok_or_else(|| "No WebGPU/GPU adapter found".to_string())?;
+            .map_err(|e| format!("No WebGPU/GPU adapter found: {e}"))?;
         let info = adapter.get_info();
         if hardware_only && info.device_type == wgpu::DeviceType::Cpu {
             return Err("WebGPU adapter is software-only".into());
@@ -899,25 +900,29 @@ impl WgpuEngine {
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
         // Metal reports a conservative family-wide minimum of four lanes.
         // Apple M-series GPUs execute a full 32-lane SIMD group.
-        let simd32 = adapter.limits().min_subgroup_size >= 32
+        let simd32 = info.subgroup_min_size >= 32
             || (info.backend == wgpu::Backend::Metal && info.name.starts_with("Apple M"));
+        let subgroup = adapter.features().contains(wgpu::Features::SUBGROUP);
+        let simd = subgroup && simd32;
+        eprintln!(
+            "wgpu adapter '{}': subgroup={} min_subgroup={} simd_q8={}",
+            adapter_name, subgroup, info.subgroup_min_size, simd
+        );
 
         let required_limits = adapter.limits();
 
         let (device, queue) = adapter
-            .request_device(
-                &wgpu::DeviceDescriptor {
-                    label: Some("pokka_wgpu"),
-                    required_features: if simd32 {
-                        adapter.features() & wgpu::Features::SUBGROUP
-                    } else {
-                        wgpu::Features::empty()
-                    },
-                    required_limits,
-                    memory_hints: wgpu::MemoryHints::Performance,
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("pokka_wgpu"),
+                required_features: if simd {
+                    wgpu::Features::SUBGROUP
+                } else {
+                    wgpu::Features::empty()
                 },
-                None,
-            )
+                required_limits,
+                memory_hints: wgpu::MemoryHints::Performance,
+                ..Default::default()
+            })
             .await
             .map_err(|e| format!("Failed to request GPU device: {e}"))?;
 
@@ -1003,8 +1008,8 @@ impl WgpuEngine {
             });
             let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &[&bgl],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&bgl)],
+                immediate_size: 0,
             });
             (bgl, pl)
         };
@@ -1711,7 +1716,7 @@ impl WgpuEngine {
 }
 
 async fn read_floats(
-    _device: &wgpu::Device,
+    device: &wgpu::Device,
     buf: &wgpu::Buffer,
     count: usize,
 ) -> Result<Vec<f32>, String> {
@@ -1751,12 +1756,16 @@ async fn read_floats(
             w.wake();
         }
     });
-    _device.poll(wgpu::Maintain::Wait);
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| format!("GPU poll error: {e}"))?;
 
     MapFuture(state)
         .await
         .map_err(|e| format!("GPU map error: {e}"))?;
-    let data = slice.get_mapped_range();
+    let data = slice
+        .get_mapped_range()
+        .map_err(|e| format!("GPU mapped range error: {e}"))?;
     let floats = bytemuck::cast_slice(&data).to_vec();
     drop(data);
     buf.unmap();
@@ -1853,7 +1862,9 @@ impl WgpuEngine {
         let t_start = Timer::new();
         self.prefill(model, token_ids, voice_latents, voice_frames)?;
         let p_c = 1 + voice_frames + token_ids.len();
-        self.device.poll(wgpu::Maintain::Wait);
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("GPU poll error after prefill: {e}"))?;
         let prefill_ms = t_start.ms();
 
         let mut vocos_state = self.vocoder.is_none().then(|| model.vocos.new_state());
@@ -1873,6 +1884,7 @@ impl WgpuEngine {
 
         let mut limit = params.max_steps.min(self.kv_capacity - p_c);
         let mut steps_done = 0;
+        let mut eos_triggered = false;
         let mut total_samples = 0;
         let mut ttfa_ms = 0.;
         let mut decode_ms = 0.;
@@ -1904,6 +1916,7 @@ impl WgpuEngine {
                     && row[row.len() - 1] > params.eos_threshold
                 {
                     limit = limit.min(steps_done + params.steps_after_eos.max(1));
+                    eos_triggered = true;
                 }
                 for (i, value) in row[..row.len() - 1].iter().enumerate() {
                     denorm_buf.push(value * model.emb_std[i] + model.emb_mean[i]);
@@ -1937,6 +1950,7 @@ impl WgpuEngine {
                         prefill_ms,
                         ttfa_ms,
                         total_ms: t_start.ms(),
+                        hit_cap: false,
                         ..Default::default()
                     });
                 }
@@ -1974,6 +1988,7 @@ impl WgpuEngine {
             } else {
                 0.0
             },
+            hit_cap: !eos_triggered && steps_done >= limit,
         })
     }
 }

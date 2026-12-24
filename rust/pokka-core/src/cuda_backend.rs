@@ -357,6 +357,7 @@ impl CudaEngine {
         let mut limit = params.max_steps.min(self.capacity - prefix);
         let mut stats = GenStats::default();
         if limit == 0 {
+            stats.hit_cap = true;
             return Ok(stats);
         }
 
@@ -380,6 +381,7 @@ impl CudaEngine {
         let chunk = params.chunk_frames.clamp(1, MAX_BATCH);
         let max_onset_step = first_end + 8;
         let mut speech_started = false;
+        let mut eos_triggered = false;
         let mut decode_ms = 0.0;
         let mut vocos_ms = 0.0;
 
@@ -395,12 +397,14 @@ impl CudaEngine {
             )?;
 
             let n_steps = batch.end - batch.start;
-            gpu_common::update_eos_limit(
+            if gpu_common::update_eos_limit(
                 &self.res.outputs[batch.index].eos_host.as_slice()[..n_steps],
                 batch.start,
                 params,
                 &mut limit,
-            );
+            ) {
+                eos_triggered = true;
+            }
 
             let cur_chunk = if !speech_started && batch.end < max_onset_step {
                 1
@@ -483,6 +487,7 @@ impl CudaEngine {
         stats.total_ms = start_wall.elapsed().as_secs_f64() * 1000.0;
         stats.decode_ms_per_step = decode_ms / stats.steps as f64;
         stats.vocos_ms_per_step = vocos_ms / stats.steps as f64;
+        stats.hit_cap = !eos_triggered && stats.steps >= limit;
         Ok(stats)
     }
 }

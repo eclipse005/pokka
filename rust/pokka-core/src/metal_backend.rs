@@ -254,6 +254,7 @@ impl MetalEngine {
             let mut limit = params.max_steps.min(self.capacity - prefix);
             let mut stats = GenStats::default();
             if limit == 0 {
+                stats.hit_cap = true;
                 return Ok(stats);
             }
             let prefill = self.transformer.prefill(&self.g, ids, voice, voice_frames);
@@ -286,6 +287,7 @@ impl MetalEngine {
             let chunk = params.chunk_frames.clamp(1, MAX_BATCH);
             let max_onset_step = first_end + 8;
             let mut speech_started = false;
+            let mut eos_triggered = false;
             let mut decode_ms = 0.;
             let mut vocos_ms = 0.;
             loop {
@@ -308,12 +310,14 @@ impl MetalEngine {
                 }
                 decode_ms += gpu_ms(&batch.decode);
                 let out = &self.outputs[batch.index];
-                gpu_common::update_eos_limit(
+                if gpu_common::update_eos_limit(
                     Output::read(&out.eos, batch.start, batch.end - batch.start),
                     batch.start,
                     params,
                     &mut limit,
-                );
+                ) {
+                    eos_triggered = true;
+                }
                 if batch.end >= limit {
                     next = None;
                 } else if next.as_ref().is_some_and(|b| b.end > limit) {
@@ -364,6 +368,7 @@ impl MetalEngine {
             stats.total_ms = start.elapsed().as_secs_f64() * 1000.;
             stats.decode_ms_per_step = decode_ms / stats.steps as f64;
             stats.vocos_ms_per_step = vocos_ms / stats.steps as f64;
+            stats.hit_cap = !eos_triggered && stats.steps >= limit;
             Ok(stats)
         })
     }

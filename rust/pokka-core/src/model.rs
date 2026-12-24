@@ -90,6 +90,7 @@ pub struct GenStats {
     pub total_ms: f64,
     pub decode_ms_per_step: f64,
     pub vocos_ms_per_step: f64,
+    pub hit_cap: bool,
 }
 
 /// Reusable per-utterance CPU workspace to avoid repeated KV-cache / scratch page faults.
@@ -573,6 +574,7 @@ impl PokkaModel {
         }
 
         let total_ms = t_start.ms();
+        let hit_cap = eos_trigger.is_none() && steps_done >= params.max_steps;
 
         GenStats {
             steps: steps_done,
@@ -590,6 +592,7 @@ impl PokkaModel {
             } else {
                 0.0
             },
+            hit_cap,
         }
     }
 

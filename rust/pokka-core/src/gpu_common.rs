@@ -182,12 +182,13 @@ pub(crate) fn update_eos_limit(
     batch_start: usize,
     params: &GenParams,
     limit: &mut usize,
-) {
+) -> bool {
     for (i, &score) in scores.iter().enumerate() {
         let step = batch_start + i;
         if step >= params.min_steps_before_eos && score > params.eos_threshold {
             *limit = (*limit).min(step.saturating_add(params.steps_after_eos.max(1)));
-            break;
+            return true;
         }
     }
+    false
 }
