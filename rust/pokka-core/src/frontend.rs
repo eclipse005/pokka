@@ -649,6 +649,9 @@ pub struct PokkaFrontend {
     fr_ipa: OnceLock<Option<CompactStrMap>>,
     ru_stress: OnceLock<Option<CompactU16Map>>,
     zh_phrases: OnceLock<Option<crate::readings::Phrases>>,
+    ja_dict_dir: Option<PathBuf>,
+    ja_dict: OnceLock<Option<crate::openjtalk::OpenJTalkDict>>,
+    ja_dict_error: OnceLock<String>,
     en_ipa_set: HashSet<char>,
     fr_skip_set: HashSet<&'static str>,
 }
@@ -660,6 +663,9 @@ impl PokkaFrontend {
             tokenizer,
             assets_dir: None,
             zh_phrases: OnceLock::new(),
+            ja_dict_dir: None,
+            ja_dict: OnceLock::new(),
+            ja_dict_error: OnceLock::new(),
             en_us: OnceLock::new(),
             en_gb: OnceLock::new(),
             en_pos: OnceLock::new(),
@@ -681,7 +687,72 @@ impl PokkaFrontend {
         if assets.is_dir() {
             fe.assets_dir = Some(assets);
         }
+        // Probe `<bundle>/japanese` first, then sibling `<bundle>/../japanese` (e.g. `weights/japanese`).
+        // Only records the directory here; the 103 MB sys.dic stays lazy until Japanese is encoded.
+        let mut candidates = vec![dir.join("japanese")];
+        if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            candidates.push(parent.join("japanese"));
+        }
+        for cand in candidates {
+            if crate::openjtalk::has_required_dict_files(&cand) {
+                fe.ja_dict_dir = Some(cand);
+                break;
+            }
+        }
         Ok(fe)
+    }
+
+    /// Set a Japanese OpenJTalk dictionary directory (`sys.dic`, `unk.dic`, `matrix.bin`, `char.bin`).
+    /// Eagerly validates and loads the dictionary so an explicit invalid path fails with a clear error.
+    pub fn set_ja_dict_dir(&mut self, dir: impl Into<PathBuf>) -> Result<(), String> {
+        let dir = dir.into();
+        let dict = crate::openjtalk::OpenJTalkDict::load(&dir)?;
+        self.ja_dict_dir = Some(dir);
+        self.ja_dict = OnceLock::from(Some(dict));
+        self.ja_dict_error = OnceLock::new();
+        Ok(())
+    }
+
+    /// Explicitly load and install a Japanese OpenJTalk dictionary from `dir`.
+    pub fn load_ja_dict(&mut self, dir: impl AsRef<Path>) -> Result<(), String> {
+        self.set_ja_dict_dir(dir.as_ref().to_path_buf())
+    }
+
+    /// Currently configured/probed Japanese dictionary directory (even before lazy loading).
+    pub fn ja_dict_dir(&self) -> Option<&Path> {
+        self.ja_dict_dir.as_deref()
+    }
+
+    /// Error from the last lazy OpenJTalk dictionary load attempt, if loading failed.
+    pub fn ja_dict_load_error(&self) -> Option<&str> {
+        self.ja_dict_error.get().map(String::as_str)
+    }
+
+    fn ja_dict(&self) -> Option<&crate::openjtalk::OpenJTalkDict> {
+        let dir = &self.ja_dict_dir;
+        let err_slot = &self.ja_dict_error;
+        self.ja_dict
+            .get_or_init(|| match dir {
+                Some(d) => match crate::openjtalk::OpenJTalkDict::load(d) {
+                    Ok(dict) => Some(dict),
+                    Err(e) => {
+                        let _ = err_slot.set(e);
+                        None
+                    }
+                },
+                None => None,
+            })
+            .as_ref()
+    }
+
+    /// Encode Japanese using OpenJTalk contextual readings/accents over Japanese script runs.
+    /// Non-Japanese spans and unmappable OpenJTalk spans fall back to literal BPE.
+    fn encode_ja_openjtalk(&self, norm: &str) -> Option<Vec<u32>> {
+        let dict = self.ja_dict()?;
+        crate::readings::japanese(&self.tokenizer, norm, |span| {
+            Ok::<_, std::convert::Infallible>(dict.fullcontext_tokens(span).unwrap_or_default())
+        })
+        .ok()
     }
 
     fn load_asset<T>(&self, filename: &str, parse: fn(&[u8]) -> Result<T, String>) -> Option<T> {
@@ -1232,6 +1303,9 @@ impl PokkaFrontend {
             "ko" => self.encode_ko(&norm),
             "zh" => crate::readings::encode(&self.tokenizer, lang, &norm, self.zh_phrases()),
             "yue" => crate::readings::encode(&self.tokenizer, lang, &norm, None),
+            "ja" => self
+                .encode_ja_openjtalk(&norm)
+                .unwrap_or_else(|| self.tokenizer.encode_literal(&norm)),
             _ => self.tokenizer.encode_literal(&norm),
         };
         ids.extend(body);

@@ -6,6 +6,7 @@ pub mod language;
 pub mod mimi;
 pub mod model;
 pub mod normalizer;
+pub mod openjtalk;
 pub mod ops;
 mod pool;
 pub mod pos_tagger;
