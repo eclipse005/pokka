@@ -101,9 +101,13 @@ fn inverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) la
         workgroupBarrier();
     }
     for (var i=lane; i<960u; i+=128u) {
-        var sample = 0.;
-        for (var j=0u; j<15u; j++) {
-            sample += mul(fft[j*64u+i%64u],twiddle(i*j)).x;
+        let c = i % 64u;
+        var sample = fft[c].x;
+        let step = twiddle(i);
+        var tw = step;
+        for (var j=1u; j<15u; j++) {
+            sample += mul(fft[j*64u+c],tw).x;
+            tw = mul(tw,step);
         }
         y[(wg.y+3u)*960u+i] = sample*w[i];
     }

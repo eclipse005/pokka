@@ -1,6 +1,8 @@
 //! Stateful Vocos. Each convolution retains its left context plus unconsumed
 //! lookahead. Flush pads each layer independently, as in the CPU implementation.
-use super::{alloc_rw, group, read_floats, upload_f32, GpuLinear, BATCH};
+use super::{
+    alloc_rw, group, read_floats, shader_module, upload_f32, GpuLinear, PrepareParams, BATCH,
+};
 use crate::ops::QLinear;
 use crate::vocos::CausalConv1d;
 use crate::PokkaModel;
@@ -13,6 +15,24 @@ struct Op {
     group: wgpu::BindGroup,
     width: u32,
     tiled: bool,
+}
+
+/// Optional A8 (DP4A) pointwise-conv path, reusing the engine scratch.
+pub(super) struct A8Ctx<'a> {
+    pub(super) bgl_prep: &'a wgpu::BindGroupLayout,
+    pub(super) p_prepare: &'a ComputePipeline,
+    pub(super) bgl_mm: &'a wgpu::BindGroupLayout,
+    pub(super) p_mm: &'a ComputePipeline,
+    pub(super) quads: &'a Buffer,
+    pub(super) meta: &'a Buffer,
+    pub(super) rows: usize,
+}
+
+/// Maximum number of hop rows emitted by any Vocos stage for one `BATCH`.
+pub(super) fn max_hops(model: &PokkaModel) -> usize {
+    let v = &model.vocos;
+    (BATCH + v.pre_conv.right_pad) * v.cfg.upsample_factor
+        + v.blocks.iter().map(|b| b.dwconv.right_pad).sum::<usize>()
 }
 impl Op {
     fn run(&self, pass: &mut wgpu::ComputePass, rows: usize) {
@@ -118,6 +138,7 @@ impl GpuVocos {
         model: &PokkaModel,
         linear_layout: &wgpu::BindGroupLayout,
         mm: &[ComputePipeline],
+        a8: A8Ctx<'_>,
     ) -> Option<Self> {
         let v = &model.vocos;
         let cfg = &v.cfg;
@@ -132,10 +153,7 @@ impl GpuVocos {
         {
             return None;
         }
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("vocos"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("vocos.wgsl").into()),
-        });
+        let module = shader_module(device, "vocos", include_str!("vocos.wgsl"));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("vocos"),
             entries: &(0..5)
@@ -197,15 +215,45 @@ impl GpuVocos {
                 tiled: false,
             }
         };
-        let linear = |l: &QLinear, x: &Buffer, y: &Buffer| {
-            let l = GpuLinear::upload(device, l);
-            let idx = l.kind as usize;
-            Op {
-                pipeline: mm[idx].clone(),
-                group: l.bind(device, linear_layout, x, y),
-                width: l.out_dim.div_ceil(32),
-                tiled: true,
+        let max_hops = max_hops(model);
+        let rows = max_hops.next_multiple_of(32);
+        let linear = |l: &QLinear, x: &Buffer, y: &Buffer| -> Vec<Op> {
+            let g = GpuLinear::upload(device, l);
+            if g.is_a8_q8() && rows <= a8.rows {
+                let pp = PrepareParams {
+                    in_dim: g.params.in_dim,
+                    n_groups: g.params.n_groups,
+                    pad0: 0,
+                    pad1: 0,
+                };
+                let pp_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("vocos_prep_params"),
+                    contents: bytemuck::bytes_of(&pp),
+                    usage: Usage::UNIFORM,
+                });
+                let prep_bg = group(device, a8.bgl_prep, &[&pp_buf, x, a8.quads, a8.meta]);
+                let prep = Op {
+                    pipeline: a8.p_prepare.clone(),
+                    group: prep_bg,
+                    width: g.params.n_groups.div_ceil(4),
+                    tiled: false,
+                };
+                let mm_bg = g.bind_mm_a8(device, a8.bgl_mm, a8.quads, a8.meta, y);
+                let mm_op = Op {
+                    pipeline: a8.p_mm.clone(),
+                    group: mm_bg,
+                    width: g.out_dim.div_ceil(64),
+                    tiled: true,
+                };
+                return vec![prep, mm_op];
             }
+            let idx = g.kind as usize;
+            vec![Op {
+                pipeline: mm[idx].clone(),
+                group: g.bind(device, linear_layout, x, y),
+                width: g.out_dim.div_ceil(32),
+                tiled: true,
+            }]
         };
         let ln = |x: &Buffer, w: &[f32], b: &[f32], y: &Buffer| {
             op(
@@ -219,9 +267,6 @@ impl GpuVocos {
             )
         };
         let buf = |n| alloc_rw(device, n, Usage::COPY_SRC | Usage::COPY_DST);
-        let max_hops = (BATCH + v.pre_conv.right_pad) * up
-            + v.blocks.iter().map(|b| b.dwconv.right_pad).sum::<usize>();
-        let rows = max_hops.next_multiple_of(32);
         let input = buf(cfg.in_dim * BATCH);
         let latents = buf(cfg.in_dim * BATCH);
         let denorm = op(
@@ -270,35 +315,33 @@ impl GpuVocos {
         let mut pre = stage(&v.pre_conv, &input);
         pre.ops
             .push(ln(&tmp, &v.pre_norm_w, &v.pre_norm_b, &normalized));
-        pre.ops.push(linear(&v.up_proj, &normalized, &expanded));
+        pre.ops.extend(linear(&v.up_proj, &normalized, &expanded));
         let up_norm = ln(&expanded, &v.up_norm_w, &v.up_norm_b, &h);
         let mut stages = vec![pre];
         for block in &v.blocks {
             let mut s = stage(&block.dwconv, &h);
             let width = block.intermediate_dim;
-            s.ops.extend([
-                ln(&tmp, &block.norm_w, &block.norm_b, &normalized),
-                linear(&block.pwconv1, &normalized, &mid),
-                op(
-                    &gelu,
-                    &dummy,
-                    &dummy,
-                    &dummy,
-                    &mid,
-                    [width as u32, 0, 0, 0],
-                    width.div_ceil(64),
-                ),
-                linear(&block.pwconv2, &mid, &tmp),
-                op(
-                    &residual,
-                    &tmp,
-                    &weights(&block.gamma),
-                    &s.padded,
-                    &h,
-                    [d as u32, 0, 0, s.left as u32],
-                    d.div_ceil(64),
-                ),
-            ]);
+            s.ops.push(ln(&tmp, &block.norm_w, &block.norm_b, &normalized));
+            s.ops.extend(linear(&block.pwconv1, &normalized, &mid));
+            s.ops.push(op(
+                &gelu,
+                &dummy,
+                &dummy,
+                &dummy,
+                &mid,
+                [width as u32, 0, 0, 0],
+                width.div_ceil(64),
+            ));
+            s.ops.extend(linear(&block.pwconv2, &mid, &tmp));
+            s.ops.push(op(
+                &residual,
+                &tmp,
+                &weights(&block.gamma),
+                &s.padded,
+                &h,
+                [d as u32, 0, 0, s.left as u32],
+                d.div_ceil(64),
+            ));
             stages.push(s);
         }
         let spec = buf(rows * 962);
@@ -311,19 +354,19 @@ impl GpuVocos {
                 [c as f32, s as f32]
             })
             .collect();
-        let final_ops = vec![
+        let mut final_ops = vec![
             ln(&h, &v.final_norm_w, &v.final_norm_b, &normalized),
-            linear(&v.head, &normalized, &spec),
-            op(
-                &pipe("inverse"),
-                &spec,
-                &weights(&v.window_norm),
-                &weights(&twiddles),
-                &windows,
-                [cfg.log_mag_min.to_bits(), cfg.log_mag_max.to_bits(), 0, 0],
-                1,
-            ),
         ];
+        final_ops.extend(linear(&v.head, &normalized, &spec));
+        final_ops.push(op(
+            &pipe("inverse"),
+            &spec,
+            &weights(&v.window_norm),
+            &weights(&twiddles),
+            &windows,
+            [cfg.log_mag_min.to_bits(), cfg.log_mag_max.to_bits(), 0, 0],
+            1,
+        ));
         let overlap = op(&pipe("overlap"), &windows, &dummy, &dummy, &pcm, [0; 4], 4);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("pcm"),
